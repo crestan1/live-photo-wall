@@ -60,3 +60,10 @@ You also need to enable realtime for the `photos` table. Run this in Supabase:
 -- Enable realtime for photos table
 ALTER PUBLICATION supabase_realtime ADD TABLE photos;
 ```
+
+## PUBLIC
+-- Allow anyone to insert photos (guests uploading)
+CREATE POLICY "photos_insert_public" ON photos 
+FOR INSERT 
+TO anon 
+WITH CHECK (true);
