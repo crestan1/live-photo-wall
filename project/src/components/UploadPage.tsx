@@ -1,5 +1,5 @@
 import { useState, useRef, useCallback } from 'react';
-import { Camera, Upload, CheckCircle, X, Loader2 } from 'lucide-react';
+import { Camera, Upload, CheckCircle, X, Loader2, Image as ImageIcon } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 
 type UploadStatus = 'idle' | 'uploading' | 'success' | 'error';
@@ -8,9 +8,13 @@ export default function UploadPage() {
   const [status, setStatus] = useState<UploadStatus>('idle');
   const [progress, setProgress] = useState(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [uploadedCount, setUploadedCount] = useState(0);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [showOptions, setShowOptions] = useState(false);
 
+  // Separate refs for targeting specific native pickers
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const galleryInputRef = useRef<HTMLInputElement>(null);
+
+  // Client-side canvas HTML5 compression logic
   const compressImage = (file: File, maxWidth: number = 1200): Promise<Blob> => {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -49,56 +53,56 @@ export default function UploadPage() {
     });
   };
 
-  const uploadFiles = useCallback(async (files: FileList) => {
+  const uploadFile = useCallback(async (file: File) => {
     setStatus('uploading');
-    setProgress(0);
+    setProgress(10);
     setErrorMessage(null);
-
-    const fileArray = Array.from(files);
-    const totalFiles = fileArray.length;
-    let successCount = 0;
+    setShowOptions(false);
 
     try {
-      for (let i = 0; i < fileArray.length; i++) {
-        const file = fileArray[i];
-        const compressedBlob = await compressImage(file);
-        const fileName = `${Date.now()}-${Math.random().toString(36).substring(7)}.jpg`;
+      // 1. Run background compression
+      const compressedBlob = await compressImage(file);
+      setProgress(40);
 
-        const { error: uploadError } = await supabase.storage
-          .from('party-gallery')
-          .upload(fileName, compressedBlob, {
-            contentType: 'image/jpeg',
-            upsert: false,
-          });
+      // 2. Generate clean, uncollidable filename
+      const fileName = `${Date.now()}-${Math.random().toString(36).substring(7)}.jpg`;
 
-        if (uploadError) throw uploadError;
-
-        const { data: urlData } = supabase.storage
-          .from('party-gallery')
-          .getPublicUrl(fileName);
-
-        const { error: insertError } = await supabase.from('photos').insert({
-          image_url: urlData.publicUrl,
-          approved: true,
+      // 3. Upload to Supabase Storage Bucket
+      const { error: uploadError } = await supabase.storage
+        .from('party-gallery')
+        .upload(fileName, compressedBlob, {
+          contentType: 'image/jpeg',
+          upsert: false,
         });
 
-        if (insertError) throw insertError;
+      if (uploadError) throw uploadError;
+      setProgress(70);
 
-        successCount++;
-        setProgress(Math.round(((i + 1) / totalFiles) * 100));
-      }
+      // 4. Resolve public URL resource path
+      const { data: urlData } = supabase.storage
+        .from('party-gallery')
+        .getPublicUrl(fileName);
 
-      setUploadedCount(successCount);
+      // 5. Insert row into database (sets approved to true for instant showcase loop)
+      const { error: insertError } = await supabase.from('photos').insert({
+        image_url: urlData.publicUrl,
+        approved: true, 
+      });
+
+      if (insertError) throw insertError;
+
+      setProgress(100);
       setStatus('success');
 
+      // Clear the success screen after 3 seconds and go back to idle
       setTimeout(() => {
         setStatus('idle');
         setProgress(0);
-        setUploadedCount(0);
       }, 3000);
+
     } catch (err) {
-      console.error('Upload error:', err);
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to upload photos');
+      console.error('Upload processing thread error:', err);
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to upload photo');
       setStatus('error');
     }
   }, []);
@@ -106,13 +110,9 @@ export default function UploadPage() {
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (files && files.length > 0) {
-      uploadFiles(files);
+      uploadFile(files[0]); // Grab only the single target file element
     }
-    e.target.value = '';
-  };
-
-  const handleButtonClick = () => {
-    fileInputRef.current?.click();
+    e.target.value = ''; // Flush input value buffer context
   };
 
   const resetState = () => {
@@ -122,38 +122,50 @@ export default function UploadPage() {
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-indigo-900 text-white flex flex-col">
-      <header className="p-4 flex items-center justify-center gap-3">
-        <div className="w-10 h-10 bg-indigo-600 rounded-xl flex items-center justify-center">
+    <div className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-indigo-900 text-white flex flex-col relative select-none">
+      
+      {/* HIDDEN BROWSER NATIVE INPUT PIPELINES */}
+      {/* Option A Input: Direct Camera Capture */}
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/jpeg, image/png"
+        capture="environment"
+        onChange={handleFileChange}
+        className="hidden"
+      />
+
+      {/* Option B Input: Standard Photo Gallery Picker (Single selection enforced) */}
+      <input
+        ref={galleryInputRef}
+        type="file"
+        accept="image/jpeg, image/png"
+        onChange={handleFileChange}
+        className="hidden"
+      />
+
+      <header className="p-4 flex items-center justify-center gap-3 border-b border-white/5 bg-slate-950/20 backdrop-blur-sm">
+        <div className="w-10 h-10 bg-indigo-600 rounded-xl flex items-center justify-center shadow-md shadow-indigo-600/20">
           <Camera className="w-5 h-5" />
         </div>
-        <h1 className="text-xl font-bold">Event Photo Wall</h1>
+        <h1 className="text-xl font-bold tracking-tight">Event Photo Wall</h1>
       </header>
 
       <main className="flex-1 flex flex-col items-center justify-center px-4 pb-20">
         {status === 'idle' && (
-          <div className="text-center max-w-sm">
+          <div className="text-center max-w-sm animate-fade-in">
             <div
-              onClick={handleButtonClick}
-              className="w-40 h-40 mx-auto mb-6 bg-gradient-to-br from-indigo-500 to-purple-600 rounded-full flex flex-col items-center justify-center cursor-pointer shadow-2xl shadow-indigo-500/30 transition-all duration-300 hover:scale-105 active:scale-95"
+              onClick={() => setShowOptions(true)}
+              className="w-40 h-40 mx-auto mb-6 bg-gradient-to-br from-indigo-500 via-purple-500 to-purple-600 rounded-full flex flex-col items-center justify-center cursor-pointer shadow-2xl shadow-indigo-500/30 transition-all duration-300 hover:scale-105 active:scale-95 border border-white/10 group"
             >
-              <Camera className="w-12 h-12 mb-2" />
-              <span className="text-sm font-medium">Tap to Add</span>
+              <Upload className="w-12 h-12 mb-2 group-hover:translate-y-[-2px] transition-transform duration-300" />
+              <span className="text-sm font-semibold tracking-wide">Tap to Add</span>
+              <span className="text-[10px] text-indigo-200 opacity-80 mt-0.5">Upload 1 Photo</span>
             </div>
             <h2 className="text-2xl font-bold mb-2">Share Your Moment</h2>
-            <p className="text-slate-400 text-sm">
-              Take a photo or choose from your gallery. It will appear on the big screen instantly!
+            <p className="text-slate-400 text-sm leading-relaxed px-2">
+              Take a fresh photo or choose from your gallery. It will appear on the big screen instantly!
             </p>
-
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              multiple
-              capture="environment"
-              onChange={handleFileChange}
-              className="hidden"
-            />
           </div>
         )}
 
@@ -171,7 +183,7 @@ export default function UploadPage() {
                   strokeWidth="8"
                   strokeLinecap="round"
                   strokeDasharray={`${progress * 2.89} 289`}
-                  className="transition-all duration-300"
+                  className="transition-all duration-300 ease-out"
                 />
                 <defs>
                   <linearGradient id="gradient" x1="0%" y1="0%" x2="100%" y2="0%">
@@ -186,36 +198,36 @@ export default function UploadPage() {
             </div>
             <h2 className="text-xl font-bold mb-2">Uploading to the Big Screen...</h2>
             <p className="text-slate-400 text-sm flex items-center justify-center gap-2">
-              <Loader2 className="w-4 h-4 animate-spin" />
-              Sending your memory
+              <Loader2 className="w-4 h-4 animate-spin text-indigo-400" />
+              Processing your image asset
             </p>
           </div>
         )}
 
         {status === 'success' && (
-          <div className="text-center max-w-sm animate-fade-in">
-            <div className="w-24 h-24 mx-auto mb-6 bg-gradient-to-br from-emerald-400 to-teal-500 rounded-full flex items-center justify-center shadow-2xl shadow-emerald-500/30">
-              <CheckCircle className="w-12 h-12" />
+          <div className="text-center max-w-sm">
+            <div className="w-24 h-24 mx-auto mb-6 bg-gradient-to-br from-emerald-400 to-teal-500 rounded-full flex items-center justify-center shadow-2xl shadow-emerald-500/30 border border-white/10">
+              <CheckCircle className="w-12 h-12 text-white" />
             </div>
             <h2 className="text-2xl font-bold mb-2">Success!</h2>
-            <p className="text-slate-400">
-              {uploadedCount === 1
-                ? 'Your photo is now on the big screen!'
-                : `${uploadedCount} photos uploaded to the big screen!`}
+            <p className="text-slate-300 font-medium">
+              Your photo is now live on the wall! 🎉
             </p>
           </div>
         )}
 
         {status === 'error' && (
-          <div className="text-center max-w-sm animate-fade-in">
-            <div className="w-24 h-24 mx-auto mb-6 bg-gradient-to-br from-red-400 to-pink-500 rounded-full flex items-center justify-center shadow-2xl shadow-red-500/30">
-              <X className="w-12 h-12" />
+          <div className="text-center max-w-sm">
+            <div className="w-24 h-24 mx-auto mb-6 bg-gradient-to-br from-red-400 to-pink-500 rounded-full flex items-center justify-center shadow-2xl shadow-red-500/30 border border-white/10">
+              <X className="w-12 h-12 text-white" />
             </div>
             <h2 className="text-2xl font-bold mb-2">Oops!</h2>
-            <p className="text-slate-400 mb-6">{errorMessage || 'Something went wrong'}</p>
+            <p className="text-red-300 text-sm bg-red-500/10 border border-red-500/20 p-3 rounded-xl mb-6">
+              {errorMessage || 'Something went wrong'}
+            </p>
             <button
               onClick={resetState}
-              className="bg-slate-700 hover:bg-slate-600 px-6 py-3 rounded-xl font-medium transition-colors"
+              className="bg-slate-800 hover:bg-slate-700 active:scale-95 border border-slate-700 px-6 py-3 rounded-xl font-semibold transition-all shadow-lg"
             >
               Try Again
             </button>
@@ -223,8 +235,58 @@ export default function UploadPage() {
         )}
       </main>
 
-      <footer className="p-4 text-center text-slate-500 text-xs">
-        Powered by Event Photo Wall
+      {/* OPTIONS SHEET DRAWER SLIDER */}
+      {showOptions && (
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-end justify-center transition-all duration-300 animate-fade-in">
+          <div className="absolute inset-0" onClick={() => setShowOptions(false)} />
+          <div className="relative w-full max-w-md bg-slate-900 border-t border-slate-800/80 rounded-t-3xl p-6 shadow-2xl z-10 space-y-4 pb-10">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <h3 className="font-bold text-base text-slate-200">Select Image Source</h3>
+              <button 
+                onClick={() => setShowOptions(false)}
+                className="w-8 h-8 rounded-full bg-slate-800 flex items-center justify-center hover:bg-slate-700 transition-colors"
+              >
+                <X className="w-4 h-4 text-slate-400" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4 pt-2">
+              {/* Option A: Launches device camera hardware */}
+              <button
+                onClick={() => {
+                  setShowOptions(false);
+                  cameraInputRef.current?.click();
+                }}
+                className="flex flex-col items-center justify-center p-5 bg-slate-800/40 hover:bg-slate-800/80 border border-slate-800 hover:border-indigo-500/30 rounded-2xl transition-all group active:scale-95"
+              >
+                <div className="w-12 h-12 rounded-xl bg-indigo-500/10 flex items-center justify-center text-indigo-400 mb-3 group-hover:scale-110 transition-transform">
+                  <Camera className="w-6 h-6" />
+                </div>
+                <span className="font-bold text-sm text-slate-200">Take Photo</span>
+                <span className="text-[10px] text-slate-500 mt-1">Open Camera</span>
+              </button>
+
+              {/* Option B: Triggers media gallery library view */}
+              <button
+                onClick={() => {
+                  setShowOptions(false);
+                  galleryInputRef.current?.click();
+                }}
+                className="flex flex-col items-center justify-center p-5 bg-slate-800/40 hover:bg-slate-800/80 border border-slate-800 hover:border-purple-500/30 rounded-2xl transition-all group active:scale-95"
+              >
+                <div className="w-12 h-12 rounded-xl bg-purple-500/10 flex items-center justify-center text-purple-400 mb-3 group-hover:scale-110 transition-transform">
+                  <ImageIcon className="w-6 h-6" />
+                </div>
+                <span className="font-bold text-sm text-slate-200">Photo Library</span>
+                <span className="text-[10px] text-slate-500 mt-1">Pick 1 Photo</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <footer className="p-4 text-center text-slate-600 text-xs mt-auto font-medium">
+        Powered by Creshyt
       </footer>
     </div>
   );
